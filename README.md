@@ -2,14 +2,15 @@
 
 Ethereumのスマートコントラクトを利用し、IoTデバイスの**登録・認証・アクセス制御・暗号化通信**を行うFlask APIです。
 
-卒業研究として、中央の認証サーバだけに依存せず、デバイスの公開鍵やnonce、通信許可関係をブロックチェーン上で管理する仕組みを設計・実装しました。
+卒業研究として、中央の認証サーバだけに依存せず、デバイスの公開鍵、nonce、通信許可関係をブロックチェーン上で管理する仕組みを設計・実装しました。
 
 ## Highlights
 
-- デバイスの公開鍵をEthereum上へ登録
+- デバイスIDのハッシュ、公開鍵、グループIDをEthereum上へ登録
 - 署名付きチャレンジレスポンスによるデバイス認証
-- nonce更新によるリプレイ攻撃対策
+- スマートコントラクト上のnonce更新によるリプレイ攻撃対策
 - デバイス間の関連付けに基づくアクセス制御
+- エッジノードの追加・削除と権限管理
 - ECDSA・Ed25519・RSA-PSSの署名検証
 - ECDHとAES-EAXを組み合わせた暗号化通信
 - FlaskとWeb3.pyによるGeth／Ethereum互換ネットワークとの連携
@@ -22,15 +23,15 @@ Ethereumのスマートコントラクトを利用し、IoTデバイスの**登�
 
 ![デバイス登録の実行結果](docs/images/device-registration.png)
 
-実行例では、`riot-device-1` の登録に成功し、処理時間は約`4.330秒`でした。
+実行例では、`riot-device-1`の登録に成功し、処理時間は約`4.330秒`でした。
 
 ### デバイス認証
 
-登録済みデバイスがnonceを含むチャレンジへ署名し、APIサーバがブロックチェーン上の公開鍵を使って署名を検証します。認証成功後はnonceを更新し、同じ認証情報の再利用を防ぎます。
+登録済みデバイスがnonceを含むチャレンジへ署名し、APIサーバがブロックチェーン上の公開鍵を使って署名を検証します。認証成功後はnonce更新トランザクションを送信し、同じ認証情報の再利用を防ぎます。
 
 ![デバイス認証の実行結果](docs/images/device-authentication.png)
 
-実行例では、HTTPステータス`200`で認証に成功し、nonce更新用トランザクションを送信しました。処理時間は約`3.926秒`でした。
+実行例では、HTTPステータス`200`で認証に成功し、処理時間は約`3.926秒`でした。
 
 ## 背景と目的
 
@@ -53,7 +54,7 @@ flowchart LR
     D1[IoT Device A] -->|登録・認証・データ送信| API[Flask API Server]
     D2[IoT Device B] -->|登録・受信| API
     API -->|Web3.py| GETH[Ethereum / Geth Node]
-    GETH --> SC[Smart Contract]
+    GETH --> SC[DeviceRegistry Smart Contract]
     SC -->|公開鍵・nonce・関連付け| GETH
     API -->|暗号化メッセージ| Q[In-memory Message Queue]
 ```
@@ -64,7 +65,7 @@ flowchart LR
 sequenceDiagram
     participant D as IoT Device
     participant A as Flask API
-    participant C as Smart Contract
+    participant C as DeviceRegistry Contract
 
     D->>A: deviceIdを指定してチャレンジ要求
     A->>C: 現在のnonceを取得
@@ -76,8 +77,35 @@ sequenceDiagram
     C-->>A: 公開鍵
     A->>A: 署名を検証
     A-->>D: Authentication successful
-    A->>C: nonce更新トランザクション
+    A->>C: verifyAndUpdateNonce
 ```
+
+## スマートコントラクト
+
+提供されたABIには、次の機能が含まれています。
+
+| 種別 | 名前 | 概要 |
+|---|---|---|
+| Function | `registerDevice` | デバイスIDのハッシュ、公開鍵、グループIDを登録 |
+| Function | `getDevice` | 公開鍵、グループID、登録時刻、管理エッジノードを取得 |
+| Function | `verifyAndUpdateNonce` | nonceを検証して更新 |
+| Function | `createAssociation` | 2台のデバイス間に関連付けを作成 |
+| Function | `verifyAssociation` | デバイス間の関連付けを確認 |
+| Function | `addEdgeNode` / `removeEdgeNode` | エッジノードの権限を管理 |
+| Event | `DeviceRegistered` | デバイス登録時に発火 |
+| Event | `NonceIncremented` | nonce更新時に発火 |
+| Event | `AssociationCreated` | 関連付け作成時に発火 |
+
+ABIは[`abi/DeviceRegistry.json`](abi/DeviceRegistry.json)に格納しています。
+
+### 動作確認時のコントラクトアドレス
+
+```text
+0x6af795428e225cb9f334a985f10f3c708a037a40
+```
+
+> [!IMPORTANT]
+> このアドレスは、動作確認に使用したGethネットワーク上のものです。別のローカルチェーン、プライベートチェーン、テストネットでは、再デプロイ後のアドレスへ置き換えてください。
 
 ## 技術スタック
 
@@ -87,6 +115,7 @@ sequenceDiagram
 | API | Flask |
 | ブロックチェーン連携 | Web3.py |
 | ブロックチェーン | Ethereum / Geth |
+| スマートコントラクト | EVM bytecode、ABI |
 | 公開鍵暗号 | ECDSA、Ed25519、RSA-PSS |
 | 鍵共有 | ECDH（P-256） |
 | 共通鍵暗号 | AES-EAX |
@@ -119,27 +148,24 @@ FlaskのAPI処理、Web3／スマートコントラクト操作、暗号処理�
 
 ```text
 .
-├── main.py                    # Flask API、認証・通信処理
-├── contract_handler.py        # Web3接続、スマートコントラクト操作
-├── crypto_utils.py            # 鍵生成、署名、暗号化・復号
-├── README.md
-└── docs/
-    └── images/
-        ├── device-registration.png
-        └── device-authentication.png
-```
-
-実行時には、環境に合わせて次のファイルも配置します。
-
-```text
-config.json                    # RPC URL、コントラクトアドレス、ABIパス
-.env                           # トランザクション送信元アドレス
-abi/
-└── DeviceRegistry.json        # デプロイ済みコントラクトのABI
+├── main.py                         # Flask API、認証・通信処理
+├── contract_handler.py             # Web3接続、スマートコントラクト操作
+├── crypto_utils.py                 # 鍵生成、署名、暗号化・復号
+├── config.json                     # RPC URL、コントラクトアドレス、ABIパス
+├── .env                            # トランザクション送信元アドレス
+├── abi/
+│   └── DeviceRegistry.json         # スマートコントラクトABI
+├── scripts/
+│   └── deploy-contract.js          # Gethコンソール用デプロイスクリプト
+├── docs/
+│   └── images/
+│       ├── device-registration.png
+│       └── device-authentication.png
+└── README.md
 ```
 
 > [!NOTE]
-> 本リポジトリのPythonコードを実行するには、対応するスマートコントラクトをEthereum互換ネットワークへデプロイし、そのアドレスとABIを設定する必要があります。
+> 現時点で確認できるのはABI、コンパイル済みbytecode、デプロイスクリプトです。Solidityの元ソースコードは、このファイルから完全には復元できないため含めていません。
 
 ## セットアップ
 
@@ -174,7 +200,26 @@ Windows PowerShell:
 pip install flask web3 pycryptodome cryptography python-dotenv
 ```
 
-### 4. `config.json`を作成
+### 4. コントラクトをデプロイ
+
+GethのJavaScriptコンソールで、デプロイスクリプトを読み込みます。
+
+```javascript
+loadScript("scripts/deploy-contract.js")
+```
+
+実行前に、`scripts/deploy-contract.js`内の次の値を自分の環境に合わせて変更してください。
+
+```javascript
+var password = "YOUR_GETH_ACCOUNT_PASSWORD";
+```
+
+> [!WARNING]
+> 実際のパスワードをGitHubへコミットしないでください。公開運用では、アカウントを長時間アンロックする方式ではなく、安全な署名・鍵管理方式を利用してください。
+
+デプロイ完了後に表示されたコントラクトアドレスを`config.json`へ設定します。
+
+### 5. `config.json`を作成
 
 ```json
 {
@@ -182,20 +227,20 @@ pip install flask web3 pycryptodome cryptography python-dotenv
   "contracts": [
     {
       "name": "DeviceRegistry",
-      "address": "YOUR_DEPLOYED_CONTRACT_ADDRESS",
+      "address": "0x6af795428e225cb9f334a985f10f3c708a037a40",
       "abi_path": "abi/DeviceRegistry.json"
     }
   ]
 }
 ```
 
-### 5. `.env`を作成
+### 6. `.env`を作成
 
 ```dotenv
 EDGE_SERVER_ADDRESS=0xYourEdgeServerAddress
 ```
 
-### 6. APIサーバを起動
+### 7. APIサーバを起動
 
 ```bash
 python main.py
@@ -283,7 +328,7 @@ curl -X POST "http://127.0.0.1:8000/authenticateDevice" \
 
 ## 今後の改善
 
-- Solidityコントラクトとデプロイスクリプトの公開
+- Solidityの元ソースコードを整理して公開
 - `requirements.txt`による依存関係の固定
 - Docker ComposeによるGeth・APIの一括起動
 - Redisまたはデータベースを用いたメッセージ永続化

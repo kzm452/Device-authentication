@@ -1,0 +1,11 @@
+# Secrets and local settings
+.env
+config.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Logs
+*.log

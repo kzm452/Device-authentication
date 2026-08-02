@@ -1,0 +1,10 @@
+{
+  "geth_rpc_url": "http://127.0.0.1:8545",
+  "contracts": [
+    {
+      "name": "DeviceRegistry",
+      "address": "0x6af795428e225cb9f334a985f10f3c708a037a40",
+      "abi_path": "abi/DeviceRegistry.json"
+    }
+  ]
+}
